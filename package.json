@@ -1,0 +1,1 @@
+{"description":"Catalogo Cinema NOS Estreias para Stremio/Nuvio/Arvio","engines":{"node":">=18"},"main":"server.js","name":"cinema-nos-estreias","scripts":{"start":"node server.js"},"version":"0.1.0"}

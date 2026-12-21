@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: cinema-nos-estreias
+    runtime: node
+    plan: free
+    buildCommand: ""
+    startCommand: node server.js
+    envVars:
+      - key: TMDB_API_KEY
+        sync: false
