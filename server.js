@@ -10,13 +10,13 @@ const TTL = 6 * 60 * 60 * 1000;
 let cache = { at: 0, films: [] };
 
 const manifest = {
-  id: 'org.cinema.nos.estreias', version: '0.1.0', name: 'Cinema NOS Estreias',
+  id: 'org.cinema.nos.estreias', version: '0.1.1', name: 'Cinema NOS Estreias',
   description: 'Filmes em cartaz nos Cinemas NOS, atualizado automaticamente',
   resources: ['catalog', 'meta'], types: ['movie'], idPrefixes: ['tt', 'nos:'],
   catalogs: [
-    { type: 'movie', id: 'cinema-nos-cartaz', name: 'Cinema NOS - Em Cartaz' },
-    { type: 'movie', id: 'cinema-nos-estreias', name: 'Cinema NOS - Estreias Recentes' },
-    { type: 'movie', id: 'cinema-nos-breve', name: 'Cinema NOS - Proximas Estreias' },
+    { type: 'movie', id: 'cinema-nos-cartaz', name: 'Cinema NOS - Em Cartaz', extra: [{ name: 'genre', isRequired: false }] },
+    { type: 'movie', id: 'cinema-nos-estreias', name: 'Cinema NOS - Estreias Recentes', extra: [{ name: 'genre', isRequired: false }] },
+    { type: 'movie', id: 'cinema-nos-breve', name: 'Cinema NOS - Proximas Estreias', extra: [{ name: 'genre', isRequired: false }] },
   ],
   behaviorHints: { configurable: false },
 };
@@ -115,7 +115,9 @@ const server = http.createServer(async (req, res) => {
       return send(200, { ok: true, service: 'Cinema NOS Estreias', films: cache.films.length,
         updatedAt: cache.at ? new Date(cache.at).toISOString() : null, tmdbConfigured: Boolean(process.env.TMDB_API_KEY) });
     if (url.pathname === '/manifest.json') return send(200, manifest);
-    let m = url.pathname.match(/^\/catalog\/movie\/(cinema-nos-cartaz|cinema-nos-estreias|cinema-nos-breve)\.json$/);
+    // Nuvio appends the source genre as extra: /catalog/movie/<id>/genre=Em%20Cartaz.json
+    // Accept any extra segment (genre/skip/search/...) and ignore it.
+    let m = url.pathname.match(/^\/catalog\/movie\/(cinema-nos-cartaz|cinema-nos-estreias|cinema-nos-breve)(?:\/[^/]+)?\.json$/);
     if (m) {
       let films = await loadFilms();
       if (m[1] === 'cinema-nos-cartaz') films = films.filter(f => f.state === 'cartaz');
