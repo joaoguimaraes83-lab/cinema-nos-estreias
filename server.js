@@ -11,7 +11,7 @@ let cache = { at: 0, films: [] };
 let inflight = null;
 
 const manifest = {
-  id: 'org.cinema.nos.estreias', version: '0.1.2', name: 'Cinema NOS Estreias',
+  id: 'org.cinema.nos.estreias', version: '0.1.3', name: 'Cinema NOS Estreias',
   description: 'Filmes em cartaz nos Cinemas NOS, atualizado automaticamente',
   resources: ['catalog', 'meta'], types: ['movie'], idPrefixes: ['tt', 'nos:'],
   catalogs: [
@@ -131,22 +131,27 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const send = (code, body) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': code === 200 ? 'public, max-age=300, stale-while-revalidate=3600' : 'no-store' }); res.end(JSON.stringify(body)); };
   try {
+    if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,HEAD,OPTIONS', 'Access-Control-Allow-Headers': '*' }); return res.end(); }
     if (url.pathname === '/' || url.pathname === '/health')
       return send(200, { ok: true, service: 'Cinema NOS Estreias', films: cache.films.length,
         updatedAt: cache.at ? new Date(cache.at).toISOString() : null, tmdbConfigured: Boolean(process.env.TMDB_API_KEY) });
     if (url.pathname === '/manifest.json') return send(200, manifest);
     // Nuvio appends the source genre as extra: /catalog/movie/<id>/genre=Em%20Cartaz.json
     // Accept any extra segment (genre/skip/search/...) and ignore it.
-    let m = url.pathname.match(/^\/catalog\/movie\/(cinema-nos-cartaz|cinema-nos-estreias|cinema-nos-breve)(?:\/[^/]+)?\.json$/);
+    let m = url.pathname.match(/^\/catalog\/movie\/(cinema-nos-cartaz|cinema-nos-estreias|cinema-nos-breve)(?:\/([^/]+))?\.json$/);
     if (m) {
       let films = await loadFilms();
+      // same film under title variants (typos) maps to one imdb id: dedupe
+      const seenIds = new Set();
+      films = films.filter(f => seenIds.has(f.id) ? false : seenIds.add(f.id));
       if (m[1] === 'cinema-nos-cartaz') films = films.filter(f => f.state === 'cartaz');
       if (m[1] === 'cinema-nos-breve') films = films.filter(f => f.state === 'breve');
       if (m[1] === 'cinema-nos-estreias') {
         const cutoff = new Date(Date.now() - 45 * 864e5).toISOString().slice(0, 10);
         films = films.filter(f => f.state === 'cartaz' && f.releaseDate && f.releaseDate >= cutoff);
       }
-      return send(200, { metas: films.map(metaPreview) });
+      const skip = +(decodeURIComponent(m[2] || '').match(/skip=(\d+)/) || [])[1] || 0;
+      return send(200, { metas: films.slice(skip, skip + 100).map(metaPreview) });
     }
     m = url.pathname.match(/^\/meta\/movie\/(.+)\.json$/);
     if (m) {
