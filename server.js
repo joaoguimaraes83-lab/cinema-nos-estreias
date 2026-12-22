@@ -8,9 +8,10 @@ const PORT = process.env.PORT || 7000;
 const NOS = 'https://www.cinemas.nos.pt';
 const TTL = 6 * 60 * 60 * 1000;
 let cache = { at: 0, films: [] };
+let inflight = null;
 
 const manifest = {
-  id: 'org.cinema.nos.estreias', version: '0.1.1', name: 'Cinema NOS Estreias',
+  id: 'org.cinema.nos.estreias', version: '0.1.2', name: 'Cinema NOS Estreias',
   description: 'Filmes em cartaz nos Cinemas NOS, atualizado automaticamente',
   resources: ['catalog', 'meta'], types: ['movie'], idPrefixes: ['tt', 'nos:'],
   catalogs: [
@@ -32,12 +33,12 @@ async function tmdbImdb(film) {
   try {
     const q = encodeURIComponent(film.originalTitle || film.title);
     const yr = film.year ? `&year=${film.year}` : '';
-    const r = await fetch(`https://api.themoviedb.org/3/search/movie?api_key=${key}&query=${q}${yr}&language=pt-PT`);
+    const r = await fetch(`https://api.themoviedb.org/3/search/movie?api_key=${key}&query=${q}${yr}&language=pt-PT`, { signal: AbortSignal.timeout(8000) });
     if (!r.ok) return null;
     const d = await r.json();
     const hit = (d.results || [])[0];
     if (!hit) return null;
-    const r2 = await fetch(`https://api.themoviedb.org/3/movie/${hit.id}?api_key=${key}`);
+    const r2 = await fetch(`https://api.themoviedb.org/3/movie/${hit.id}?api_key=${key}`, { signal: AbortSignal.timeout(8000) });
     if (!r2.ok) return null;
     const full = await r2.json();
     return { imdb: full.imdb_id || null,
@@ -49,7 +50,7 @@ async function tmdbImdb(film) {
 // Public persisted GraphQL queries used by cinemas.nos.pt itself
 async function nosQuery(name) {
   const r = await fetch(`${NOS}/graphql/execute.json/cinemas/${name}`,
-    { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CinemaNOSEstreias/0.1)', 'Accept-Language': 'pt-PT' } });
+    { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; CinemaNOSEstreias/0.1)', 'Accept-Language': 'pt-PT' }, signal: AbortSignal.timeout(15000) });
   if (!r.ok) throw new Error(name + ' -> ' + r.status);
   const d = await r.json();
   return (d.data && d.data.movieList && d.data.movieList.items) || [];
@@ -73,8 +74,27 @@ function toFilm(it, state) {
     trailer: it.trailer || undefined,
   };
 }
+async function pool(jobs, size, fn) {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(size, jobs.length) }, async () => {
+    while (i < jobs.length) { const k = i++; await fn(jobs[k]).catch(() => null); }
+  }));
+}
 async function loadFilms() {
-  if (Date.now() - cache.at < TTL && cache.films.length) return cache.films;
+  // Serve stale cache instantly, refresh in background; share one in-flight load.
+  if (cache.films.length) {
+    if (Date.now() - cache.at >= TTL && !inflight)
+      refreshFilms().catch(e => console.log('refresh', e.message));
+    return cache.films;
+  }
+  return refreshFilms();
+}
+function refreshFilms() {
+  if (inflight) return inflight;
+  inflight = doLoadFilms().finally(() => { inflight = null; });
+  return inflight;
+}
+async function doLoadFilms() {
   const [inTheaters, soon] = await Promise.all([nosQuery('getMoviesInTheaters'), nosQuery('getMoviesSoon')]);
   const byTitle = new Map();
   for (const [items, state] of [[inTheaters, 'cartaz'], [soon, 'breve']]) {
@@ -87,12 +107,12 @@ async function loadFilms() {
     }
   }
   const unique = [...byTitle.values()];
-  for (const f of unique) {
+  await pool(unique, 8, async f => {
     const mapped = await tmdbImdb(f);
     f.id = (mapped && mapped.imdb) || ('nos:' + f.nosId);
     if (mapped && mapped.poster && !f.poster) f.poster = mapped.poster;
     if (mapped && mapped.background && !f.background) f.background = mapped.background;
-  }
+  });
   unique.sort((a, b) => (b.releaseDate || '').localeCompare(a.releaseDate || ''));
   cache = { at: Date.now(), films: unique };
   console.log('NOS films loaded:', unique.length,
@@ -109,7 +129,7 @@ const metaPreview = f => ({ id: f.id, type: 'movie', name: f.title, poster: f.po
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
-  const send = (code, body) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }); res.end(JSON.stringify(body)); };
+  const send = (code, body) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': code === 200 ? 'public, max-age=300, stale-while-revalidate=3600' : 'no-store' }); res.end(JSON.stringify(body)); };
   try {
     if (url.pathname === '/' || url.pathname === '/health')
       return send(200, { ok: true, service: 'Cinema NOS Estreias', films: cache.films.length,
