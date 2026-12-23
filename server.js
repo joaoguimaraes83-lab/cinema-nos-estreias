@@ -16,7 +16,7 @@ let lastAttempt = 0;
 let lastError = null;
 
 const manifest = {
-  id: 'org.cinema.nos.estreias', version: '0.1.6', name: 'Cinema NOS Estreias',
+  id: 'org.cinema.nos.estreias', version: '0.1.7', name: 'Cinema NOS Estreias',
   description: 'Filmes em cartaz nos Cinemas NOS, atualizado automaticamente',
   resources: ['catalog', 'meta'], types: ['movie'], idPrefixes: ['tt', 'nos:'],
   catalogs: [
@@ -80,9 +80,17 @@ async function tmdbImdb(film) {
     if (!r2.ok) return null;
     const full = JSON.parse(r2.text);
     const poster = tmdbPath(hit.poster_path), background = tmdbPath(hit.backdrop_path);
-    return { imdb: /^tt\d{5,}$/.test(full.imdb_id || '') ? full.imdb_id : null,
+    const tmdbYear = /^\d{4}-/.test(hit.release_date || '') ? +hit.release_date.slice(0, 4) : undefined;
+    return { imdb: /^tt\d{5,}$/.test(full.imdb_id || '') && !/^tt0+$/.test(full.imdb_id)
+        ? full.imdb_id : null,
       poster: poster ? 'https://image.tmdb.org/t/p/w500' + poster : null,
-      background: background ? 'https://image.tmdb.org/t/p/w1280' + background : null };
+      background: background ? 'https://image.tmdb.org/t/p/w1280' + background : null,
+      // NOS list query has no synopsis and getMoviesSoon no releasedate:
+      // without these fallbacks no film had a description and "Proximas
+      // Estreias" had no year at all (audit 2026-12-23).
+      description: typeof hit.overview === 'string' && hit.overview
+        ? hit.overview.slice(0, 2000) : null,
+      year: tmdbYear >= 1900 && tmdbYear <= 2100 ? tmdbYear : undefined };
   } catch (e) { return null; }
 }
 
@@ -184,6 +192,8 @@ async function doLoadFilms() {
     f.id = (mapped && mapped.imdb) || ('nos:' + f.nosId);
     if (mapped && mapped.poster && !f.poster) f.poster = mapped.poster;
     if (mapped && mapped.background && !f.background) f.background = mapped.background;
+    if (mapped && mapped.description && !f.description) f.description = mapped.description;
+    if (mapped && mapped.year && !f.year) f.year = mapped.year;
   });
   unique.sort((a, b) => (b.releaseDate || '').localeCompare(a.releaseDate || ''));
   cache = { at: Date.now(), films: unique };
