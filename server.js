@@ -16,7 +16,7 @@ let lastAttempt = 0;
 let lastError = null;
 
 const manifest = {
-  id: 'org.cinema.nos.estreias', version: '0.1.7', name: 'Cinema NOS Estreias',
+  id: 'org.cinema.nos.estreias', version: '0.1.8', name: 'Cinema NOS Estreias',
   description: 'Filmes em cartaz nos Cinemas NOS, atualizado automaticamente',
   resources: ['catalog', 'meta'], types: ['movie'], idPrefixes: ['tt', 'nos:'],
   catalogs: [
@@ -69,7 +69,10 @@ async function tmdbImdb(film) {
   const key = process.env.TMDB_API_KEY;
   if (!key) return null;
   try {
-    const q = encodeURIComponent(film.originalTitle || film.title);
+    // "(VP)"/"(VO)"/format suffixes in NOS titles hurt TMDB matching.
+    const cleanTitle = (film.originalTitle || film.title)
+      .replace(/\s*\((VP|VO|3D|4DX|IMAX|ATMOS)[^)]*\)\s*$/i, '').trim();
+    const q = encodeURIComponent(cleanTitle);
     const yr = film.year ? `&year=${film.year}` : '';
     const opts = { timeout: 5000, maxBytes: 1024 * 1024, hosts: ['api.themoviedb.org'] };
     const r = await fetchCapped(`https://api.themoviedb.org/3/search/movie?api_key=${encodeURIComponent(key)}&query=${q}${yr}&language=pt-PT`, opts);
@@ -79,6 +82,14 @@ async function tmdbImdb(film) {
     const r2 = await fetchCapped(`https://api.themoviedb.org/3/movie/${hit.id}?api_key=${encodeURIComponent(key)}`, opts);
     if (!r2.ok) return null;
     const full = JSON.parse(r2.text);
+    // pt-PT overview is often empty for upcoming titles (audit 2026-12-23:
+    // 12/23 "Proximas Estreias" had no description). Fall back to the
+    // English overview of the SAME TMDB id rather than showing nothing.
+    let overview = typeof hit.overview === 'string' ? hit.overview : '';
+    if (!overview) {
+      const r3 = await fetchCapped(`https://api.themoviedb.org/3/movie/${hit.id}?api_key=${key}&language=en-US`, opts);
+      if (r3.ok) { const en = JSON.parse(r3.text); if (typeof en.overview === 'string') overview = en.overview; }
+    }
     const poster = tmdbPath(hit.poster_path), background = tmdbPath(hit.backdrop_path);
     const tmdbYear = /^\d{4}-/.test(hit.release_date || '') ? +hit.release_date.slice(0, 4) : undefined;
     return { imdb: /^tt\d{5,}$/.test(full.imdb_id || '') && !/^tt0+$/.test(full.imdb_id)
@@ -88,8 +99,7 @@ async function tmdbImdb(film) {
       // NOS list query has no synopsis and getMoviesSoon no releasedate:
       // without these fallbacks no film had a description and "Proximas
       // Estreias" had no year at all (audit 2026-12-23).
-      description: typeof hit.overview === 'string' && hit.overview
-        ? hit.overview.slice(0, 2000) : null,
+      description: overview ? overview.slice(0, 2000) : null,
       year: tmdbYear >= 1900 && tmdbYear <= 2100 ? tmdbYear : undefined };
   } catch (e) { return null; }
 }
