@@ -16,13 +16,13 @@ let lastAttempt = 0;
 let lastError = null;
 
 const manifest = {
-  id: 'org.cinema.nos.estreias', version: '0.1.5', name: 'Cinema NOS Estreias',
+  id: 'org.cinema.nos.estreias', version: '0.1.6', name: 'Cinema NOS Estreias',
   description: 'Filmes em cartaz nos Cinemas NOS, atualizado automaticamente',
   resources: ['catalog', 'meta'], types: ['movie'], idPrefixes: ['tt', 'nos:'],
   catalogs: [
-    { type: 'movie', id: 'cinema-nos-cartaz', name: 'Cinema NOS - Em Cartaz', extra: [{ name: 'genre', isRequired: false }] },
-    { type: 'movie', id: 'cinema-nos-estreias', name: 'Cinema NOS - Estreias Recentes', extra: [{ name: 'genre', isRequired: false }] },
-    { type: 'movie', id: 'cinema-nos-breve', name: 'Cinema NOS - Proximas Estreias', extra: [{ name: 'genre', isRequired: false }] },
+    { type: 'movie', id: 'cinema-nos-cartaz', name: 'Cinema NOS - Em Cartaz', extra: [{ name: 'skip', isRequired: false }] },
+    { type: 'movie', id: 'cinema-nos-estreias', name: 'Cinema NOS - Estreias Recentes', extra: [{ name: 'skip', isRequired: false }] },
+    { type: 'movie', id: 'cinema-nos-breve', name: 'Cinema NOS - Proximas Estreias', extra: [{ name: 'skip', isRequired: false }] },
   ],
   behaviorHints: { configurable: false },
 };
@@ -213,7 +213,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,HEAD,OPTIONS', 'Access-Control-Allow-Headers': '*' }); return res.end(); }
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, { error: 'method not allowed' });
     if (url.pathname === '/' || url.pathname === '/health')
-      return send(200, { ok: true, service: 'Cinema NOS Estreias', films: cache.films.length,
+      return send(200, { ok: true, service: 'Cinema NOS Estreias', films: new Set(cache.films.map(f => f.id)).size,
         updatedAt: cache.at ? new Date(cache.at).toISOString() : null, tmdbConfigured: Boolean(process.env.TMDB_API_KEY) });
     if (url.pathname === '/manifest.json') return send(200, manifest);
     // Nuvio appends the source genre as extra: /catalog/movie/<id>/genre=Em%20Cartaz.json
@@ -224,7 +224,14 @@ const server = http.createServer(async (req, res) => {
       try { extra = decodeURIComponent(m[2] || ''); } catch (e) { return send(400, { error: 'bad request' }); }
       let films = await loadFilms();
       if (m[1] === 'cinema-nos-cartaz') films = films.filter(f => f.state === 'cartaz');
-      if (m[1] === 'cinema-nos-breve') films = films.filter(f => f.state === 'breve');
+      if (m[1] === 'cinema-nos-breve') {
+        // Audit: a film already in cartaz (released days ago) also sat
+        // in "Proximas Estreias". Breve = not in cartaz and not past-dated.
+        const cartazIds = new Set(films.filter(f => f.state === 'cartaz').map(f => f.id));
+        const today = new Date().toISOString().slice(0, 10);
+        films = films.filter(f => f.state === 'breve' && !cartazIds.has(f.id)
+          && (!f.releaseDate || f.releaseDate > today));
+      }
       if (m[1] === 'cinema-nos-estreias') {
         const cutoff = new Date(Date.now() - 45 * 864e5).toISOString().slice(0, 10);
         films = films.filter(f => f.state === 'cartaz' && f.releaseDate && f.releaseDate >= cutoff);
